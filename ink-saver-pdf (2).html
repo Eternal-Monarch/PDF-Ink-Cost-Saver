@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PDF Ink Cost Saver: clean scanned PDF backgrounds</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<style>
+:root{--bg:#dfe7e4;--card:#fff;--ink:#10251f;--mute:#566b65;--line:#cbd8d3;--go:#087f5b;--bar:#0d3b30;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1715;--card:#18231f;--ink:#e6f0ec;--mute:#94aaa3;--line:#2d3f39;--go:#1fa97c;--bar:#0a2a22;color-scheme:dark}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif}
+header{background:var(--bar);color:#fff;padding:14px 24px;display:flex;gap:16px;align-items:baseline;flex-wrap:wrap}
+h1{margin:0;font:700 24px Georgia,serif}header span{opacity:.8}
+main{display:grid;grid-template-columns:330px 1fr;gap:20px;padding:20px;align-items:start}
+aside{display:grid;gap:12px;position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;padding:2px}
+fieldset{margin:0;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;display:grid;gap:10px;min-width:0}
+legend{float:left;font-weight:700;font-size:15px;width:100%;padding:0}fieldset>*{clear:both}
+select{width:100%;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+#sw{display:grid;grid-template-columns:repeat(10,1fr);gap:4px}
+#sw button{aspect-ratio:1;border:1px solid var(--line);border-radius:50%;padding:0;cursor:pointer}
+#sw button.on{outline:3px solid var(--go);outline-offset:1px}
+input[type=range]{width:100%;accent-color:var(--go)}input[type=checkbox]{accent-color:var(--go);width:18px;height:18px}
+.row{display:flex;gap:8px;align-items:center}
+#save{position:sticky;bottom:0;padding:14px;border:0;border-radius:10px;background:var(--go);color:#fff;font:700 16px system-ui;cursor:pointer}
+#save:disabled{opacity:.45;cursor:default}#status{color:var(--mute)}
+#drop{display:block;border:2px dashed var(--go);background:var(--card);border-radius:14px;padding:28px;text-align:center;cursor:pointer;font-size:16px}
+#drop b{display:block;font:700 20px Georgia,serif}#drop.over{background:var(--line)}
+#work{display:grid;gap:18px;min-width:0}
+.card{background:var(--card);border-radius:14px;padding:14px;border:1px solid var(--line)}
+.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+.top button{background:none;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:5px 12px;cursor:pointer}
+.pg{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start}
+figure{margin:0;min-width:0}figcaption{color:var(--mute);margin-bottom:4px}
+.wrap{position:relative}canvas{display:block;max-width:100%;width:100%}
+.out{box-shadow:0 2px 14px #0005;cursor:grab;touch-action:none}.out:active{cursor:grabbing}
+svg{position:absolute;inset:0;width:100%;height:100%;fill:#00c853;stroke:#fff;stroke-width:3;touch-action:none}circle{cursor:move}
+@media(max-width:860px){main{grid-template-columns:1fr;padding:12px}aside{position:static;max-height:none}.pg{grid-template-columns:1fr}}
+</style></head><body>
+<header><h1>PDF Ink Cost Saver</h1><span>Clean the background of scanned PDFs. Files stay on this device.</span></header>
+<main><aside>
+<fieldset><legend>Background colour <span id="name">#FFFFFF</span></legend><div id="sw"></div></fieldset>
+<fieldset><legend>Page</legend>
+<label>Size<select id="size"><option value="595.28,841.89">A4 (210 × 297 mm)</option><option value="841.89,1190.55">A3</option><option value="419.53,595.28">A5</option><option value="612,792">Letter</option><option value="612,1008">Legal</option><option value="same">Same as original</option></select></label>
+<label>Orientation<select id="orient"><option value="auto">Auto</option><option value="p">Portrait</option><option value="l">Landscape</option></select></label></fieldset>
+<fieldset><legend>Crop and straighten</legend>
+<label class="row"><input id="straight" type="checkbox" checked>Straighten the paper</label>
+<label>Extra border<input id="edge" type="range" min="0" max="30" value="4"></label>
+<label>Strengthen colours (0 = original)<input id="boost" type="range" min="0" max="30" value="0"></label></fieldset>
+<div id="status" role="status"></div>
+<button id="save" disabled>Download PDF</button>
+</aside>
+<section id="work">
+<label id="drop"><b>Drop your PDF here</b>or tap to choose a file<input id="file" type="file" accept="application/pdf" hidden></label>
+<div>Drag the green dots to the paper corners. Drag the preview (or use arrow keys) to move the image on the page.</div>
+<div id="pages" style="display:grid;gap:18px"></div>
+</section></main>
+<script>
+pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+const $=id=>document.getElementById(id),K=200/72;
+let pages=[],color="#FFFFFF",name="clean.pdf",timer,job=0,busy=false;
+// 100 colours: white, 59 near-whites, 40 soft tints
+const hex=(h,s,l)=>{const a=s*Math.min(l,1-l),f=n=>{const k=(n+h/30)%12;return Math.round(255*(l-a*Math.max(-1,Math.min(k-3,9-k,1)))).toString(16).padStart(2,"0")};return("#"+f(0)+f(8)+f(4)).toUpperCase()};
+const colors=["#FFFFFF"];
+for(let i=0;i<59;i++)colors.push(hex((i%12)*30,[.2,.4,.6,.8,1][Math.floor(i/12)],.99-Math.floor(i/12)*.006));
+for(let i=0;i<40;i++)colors.push(hex((i%10)*36,i<10?.05:.6,[.95,.92,.87,.8][Math.floor(i/10)]));
+colors.forEach((c,i)=>{const b=document.createElement("button");b.style.background=c;b.title=c;b.setAttribute("aria-label",c);if(!i)b.className="on";
+b.onclick=()=>{document.querySelector("#sw .on").className="";b.className="on";color=c;$("name").textContent=c;redo()};$("sw").append(b)});
+
+function hsv(r,g,b){const M=Math.max(r,g,b),d=M-Math.min(r,g,b);let h=0;if(d){h=M===r?((g-b)/d+6)%6:M===g?(b-r)/d+2:(r-g)/d+4}return[h*60,M?d/M:0,M]}
+
+// Find the 4 corners of the paper. This only reads pixels, it never edits them.
+function detect(src){
+const k=Math.min(1,700/Math.max(src.width,src.height)),c=document.createElement("canvas"),w=c.width=Math.round(src.width*k),h=c.height=Math.round(src.height*k),g=c.getContext("2d");
+g.drawImage(src,0,0,w,h);const d=g.getImageData(0,0,w,h).data,N=w*h,white=p=>Math.min(d[p*4],d[p*4+1],d[p*4+2])>=242,at=p=>hsv(d[p*4],d[p*4+1],d[p*4+2]);
+// photo bounds, ignoring the PDF page's white margin
+let x0=w,y0=h,x1=0,y1=0;const R=Array(h).fill(0),C=Array(w).fill(0);
+for(let p=0;p<N;p++)if(!white(p)){R[p/w|0]++;C[p%w]++}
+C.forEach((v,x)=>{if(v>h*.05){x0=Math.min(x0,x);x1=Math.max(x1,x)}});R.forEach((v,y)=>{if(v>w*.05){y0=Math.min(y0,y);y1=Math.max(y1,y)}});
+const whole=[[0,0],[w-1,0],[w-1,h-1],[0,h-1]].map(q=>q.map(v=>v/k));
+const ring=[];for(let x=x0+4;x<x1-4;x+=3)ring.push((y0+4)*w+x,(y1-4)*w+x);for(let y=y0+4;y<y1-4;y+=3)ring.push(y*w+x0+4,y*w+x1-4);
+const col=ring.map(at).filter(v=>v[1]>.25);if(col.length<30)return whole;
+const med=j=>col.map(v=>v[j]).sort((a,b)=>a-b)[col.length>>1],H=med(0),S=med(1);
+const isBg=p=>{const v=at(p),dh=Math.abs(v[0]-H);return white(p)||(Math.min(dh,360-dh)<22&&v[1]>S*.5)};
+// the paper is the largest connected non-background area
+const seen=new Uint8Array(N);let best=[];
+for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){const s=y*w+x;if(seen[s]||isBg(s))continue;seen[s]=1;const st=[s],got=[];
+ while(st.length){const p=st.pop(),px=p%w,py=p/w|0;got.push(p);
+  for(const q of[px>x0?p-1:-1,px<x1?p+1:-1,py>y0?p-w:-1,py<y1?p+w:-1])if(q>=0&&!seen[q]){seen[q]=1;if(!isBg(q))st.push(q)}}
+ if(got.length>best.length)best=got}
+if(best.length<N*.05)return whole;
+const score=[p=>-(p%w)-(p/w|0),p=>(p%w)-(p/w|0),p=>(p%w)+(p/w|0),p=>(p/w|0)-(p%w)];
+return score.map(f=>{let b=best[0];for(const p of best)if(f(p)>f(b))b=p;return[(b%w)/k,(b/w|0)/k]})}
+
+// Flatten the 4-corner paper into a true rectangle (perspective correction)
+function straighten(src,q){
+const L=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]),W=Math.round(Math.max(L(q[0],q[1]),L(q[3],q[2]))),H=Math.round(Math.max(L(q[0],q[3]),L(q[1],q[2])));
+const [p0,p1,p2,p3]=q,dx1=p1[0]-p2[0],dx2=p3[0]-p2[0],dx3=p0[0]-p1[0]+p2[0]-p3[0],dy1=p1[1]-p2[1],dy2=p3[1]-p2[1],dy3=p0[1]-p1[1]+p2[1]-p3[1];
+const den=dx1*dy2-dx2*dy1,G=(dx3*dy2-dx2*dy3)/den,I=(dx1*dy3-dx3*dy1)/den;
+const a=p1[0]-p0[0]+G*p1[0],b=p3[0]-p0[0]+I*p3[0],e=p1[1]-p0[1]+G*p1[1],f=p3[1]-p0[1]+I*p3[1];
+const sw=src.width,sh=src.height,S=src.getContext("2d").getImageData(0,0,sw,sh).data,c=document.createElement("canvas");c.width=W;c.height=H;
+const g=c.getContext("2d"),out=g.createImageData(W,H),D=out.data;
+for(let y=0,i=0;y<H;y++)for(let x=0;x<W;x++,i+=4){const u=(x+.5)/W,v=(y+.5)/H,z=G*u+I*v+1;
+ const X=Math.max(0,Math.min(sw-1.001,(a*u+b*v+p0[0])/z-.5)),Y=Math.max(0,Math.min(sh-1.001,(e*u+f*v+p0[1])/z-.5)),xi=X|0,yi=Y|0,fx=X-xi,fy=Y-yi,p=(yi*sw+xi)*4;
+ for(let k=0;k<3;k++)D[i+k]=(S[p+k]*(1-fx)+S[p+4+k]*fx)*(1-fy)+(S[p+sw*4+k]*(1-fx)+S[p+sw*4+4+k]*fx)*fy;
+ D[i+3]=255}
+g.putImageData(out,0,0);return c}
+
+function process(pg){
+const src=pg.src,m=+$("edge").value,b=+$("boost").value;
+const cx=pg.q.reduce((a,p)=>a+p[0],0)/4,cy=pg.q.reduce((a,p)=>a+p[1],0)/4;
+const q=pg.q.map(([x,y])=>[x+Math.sign(x-cx)*m,y+Math.sign(y-cy)*m]);
+let art;
+if($("straight").checked)art=straighten(src,q);
+else{const X=q.map(p=>p[0]),Y=q.map(p=>p[1]),x=Math.min(...X),y=Math.min(...Y);
+ art=document.createElement("canvas");art.width=Math.max(...X)-x;art.height=Math.max(...Y)-y;
+ const g=art.getContext("2d");g.beginPath();q.forEach(p=>g.lineTo(p[0]-x,p[1]-y));g.closePath();g.clip();g.drawImage(src,-x,-y)}
+if(b){const c=document.createElement("canvas");c.width=art.width;c.height=art.height;const g=c.getContext("2d");g.filter=`contrast(${100+b}%) saturate(${100+b}%)`;g.drawImage(art,0,0);art=c}
+pg.art=art;compose(pg)}
+// place the image on the page: centred, plus however far the user moved it
+function compose(pg){
+const art=pg.art,v=$("size").value;let [w,h]=v==="same"?[pg.w,pg.h]:v.split(",").map(Number);
+const o=$("orient").value,wide=o==="auto"?art.width>art.height:o==="l";
+[pg.pw,pg.ph]=wide?[Math.max(w,h),Math.min(w,h)]:[Math.min(w,h),Math.max(w,h)];
+const c=pg.out,g=c.getContext("2d");c.width=Math.round(pg.pw*K);c.height=Math.round(pg.ph*K);
+const f=Math.min((pg.pw-48)/art.width,(pg.ph-48)/art.height),aw=art.width*f,ah=art.height*f;
+const mx=(pg.pw-aw)/2,my=(pg.ph-ah)/2;
+pg.dx=Math.max(-mx,Math.min(mx,pg.dx));pg.dy=Math.max(-my,Math.min(my,pg.dy));
+g.fillStyle=color;g.fillRect(0,0,c.width,c.height);g.drawImage(art,(mx+pg.dx)*K,(my+pg.dy)*K,aw*K,ah*K)}
+function dots(pg){pg.svg.setAttribute("viewBox",`0 0 ${pg.src.width} ${pg.src.height}`);
+pg.svg.innerHTML=pg.q.map((p,i)=>`<circle data-i="${i}" cx="${p[0]}" cy="${p[1]}" r="${pg.src.width*.014}"/>`).join("")}
+function card(pg,n){const el=document.createElement("article");el.className="card";
+el.innerHTML=`<div class="top"><b>Page ${n}</b><button>Center image</button></div><div class="pg"><figure><figcaption>Original</figcaption><div class="wrap"></div></figure><figure><figcaption>Print preview</figcaption><canvas class="out" tabindex="0" aria-label="Page ${n} preview, arrow keys move the image"></canvas></figure></div>`;
+pg.out=el.querySelector(".out");pg.svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+el.querySelector(".wrap").append(pg.src,pg.svg);dots(pg);
+el.querySelector("button").onclick=()=>{pg.dx=pg.dy=0;compose(pg)};
+const move=(x,y)=>{pg.dx+=x;pg.dy+=y;compose(pg)};let drag=null,last=null;
+pg.svg.onpointerdown=e=>{drag=e.target.dataset.i;if(drag!=null)pg.svg.setPointerCapture(e.pointerId)};
+pg.svg.onpointermove=e=>{if(drag==null)return;const r=pg.svg.getBoundingClientRect();
+ pg.q[drag]=[(e.clientX-r.left)*pg.src.width/r.width,(e.clientY-r.top)*pg.src.height/r.height];dots(pg)};
+pg.svg.onpointerup=()=>{if(drag!=null)process(pg);drag=null};
+pg.out.onpointerdown=e=>{last=[e.clientX,e.clientY];pg.out.setPointerCapture(e.pointerId)};
+pg.out.onpointermove=e=>{if(!last)return;const s=pg.pw/pg.out.getBoundingClientRect().width;move((e.clientX-last[0])*s,(e.clientY-last[1])*s);last=[e.clientX,e.clientY]};
+pg.out.onpointerup=pg.out.onpointercancel=()=>last=null;
+pg.out.onkeydown=e=>{const d={ArrowLeft:[-5,0],ArrowRight:[5,0],ArrowUp:[0,-5],ArrowDown:[0,5]}[e.key];if(d){e.preventDefault();move(...d)}};
+$("pages").append(el)}
+const tick=()=>new Promise(r=>setTimeout(r,20));
+async function run(fn){const id=++job;busy=true;$("save").disabled=true;
+for(let i=0;i<pages.length;i++){$("status").textContent=`Preparing page ${i+1} of ${pages.length}…`;await tick();if(id!==job)return;fn(pages[i])}
+busy=false;$("save").disabled=!pages.length;$("status").textContent=pages.length?`${pages.length} page(s) ready. Check each before printing.`:""}
+function redo(){if(!pages.length)return;job++;busy=true;$("save").disabled=true;clearTimeout(timer);timer=setTimeout(()=>run(process),200)}
+async function load(f){if(!f)return;const id=++job;clearTimeout(timer);pages=[];$("pages").textContent="";$("save").disabled=true;
+try{$("status").textContent="Opening PDF…";
+const pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise,list=[];
+for(let n=1;n<=pdf.numPages;n++){const page=await pdf.getPage(n),base=page.getViewport({scale:1}),vp=page.getViewport({scale:Math.min(2.5,2400/Math.max(base.width,base.height))});
+ const src=document.createElement("canvas");src.width=vp.width;src.height=vp.height;$("status").textContent=`Reading page ${n} of ${pdf.numPages}…`;
+ await page.render({canvasContext:src.getContext("2d"),viewport:vp}).promise;if(id!==job)return;
+ const pg={src,q:detect(src),w:base.width,h:base.height,dx:0,dy:0};list.push(pg);card(pg,n)}
+pages=list;name=f.name.replace(/\.pdf$/i,"")+"-clean.pdf";run(process);
+}catch(e){$("status").textContent="Could not open this file. Use a PDF without a password."}}
+$("file").onchange=e=>{load(e.target.files[0]);e.target.value=""};
+addEventListener("dragover",e=>{e.preventDefault();$("drop").classList.add("over")});
+addEventListener("dragleave",()=>$("drop").classList.remove("over"));
+addEventListener("drop",e=>{e.preventDefault();$("drop").classList.remove("over");load(e.dataTransfer.files[0])});
+["edge","boost","straight"].forEach(i=>$(i).oninput=redo);
+["size","orient"].forEach(i=>$(i).onchange=()=>{pages.forEach(p=>p.dx=p.dy=0);redo()});
+$("save").onclick=()=>{if(busy)return;const {jsPDF}=jspdf;let doc;
+pages.forEach(p=>{const o=p.pw>p.ph?"l":"p",f=[p.pw,p.ph];
+ if(!doc)doc=new jsPDF({unit:"pt",format:f,orientation:o});else doc.addPage(f,o);
+ doc.addImage(p.out.toDataURL("image/png"),"PNG",0,0,p.pw,p.ph,undefined,"FAST")});
+doc.save(name)};
+</script></body></html>
